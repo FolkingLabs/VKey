@@ -3,7 +3,9 @@
 
 #include "TrayIcon.h"
 #include "../resource.h"
+#if !defined(VKEY_CLASSIC_OFFLINE)
 #include "UpdateChecker.h"
+#endif
 #include "ToastPopup.h"
 #include "DarkModeHelper.h"
 #include "StartupHelper.h"
@@ -494,6 +496,7 @@ void TrayIcon::ShowContextMenu() {
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 
     // ── Extensions submenu ──
+#if !defined(VKEY_CLASSIC_OFFLINE)
     HMENU hExtMenu = CreatePopupMenu();
     if (hExtMenu) {
         UINT flagsBrowser = MF_STRING | (state.browserEnabled ? MF_CHECKED : 0);
@@ -506,6 +509,7 @@ void TrayIcon::ShowContextMenu() {
 
         AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hExtMenu), S(StringId::MENU_EXTENSIONS));
     }
+#endif
 
     AppendMenuW(hMenu, MF_STRING,
         static_cast<UINT>(TrayMenuId::Restart), S(StringId::MENU_RESTART));
@@ -599,6 +603,7 @@ bool TrayIcon::ProcessMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
 
     // Auto-update check found an available update — show TaskDialog
+#if !defined(VKEY_CLASSIC_OFFLINE)
     if (msg == WM_VKEY_UPDATE_AVAILABLE && hwnd == hwndMessage_) {
         auto* info = reinterpret_cast<UpdateInfo*>(lParam);
         if (info) {
@@ -617,6 +622,7 @@ bool TrayIcon::ProcessMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return true;
     }
+#endif
 
     // Hook config changed (TSF apps, excluded apps, macros, …) — eager reload so the
     // new list applies without waiting for a keystroke / focus change in the target app.

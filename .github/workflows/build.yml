@@ -1,44 +1,25 @@
-name: Build
+name: Build Classic
 
-# Production tag publishing is fail-closed until:
-#   1. Repository variable VKEY_STANDARD_RELEASE_ENABLED is exactly "true".
-#   2. Environment vkey-standard-release requires reviewers and allows only
-#      canonical v* tags that point to the exact Main HEAD.
-#   3. VKEY_UPDATE_PRIVATE_KEY is stored only in that environment.
-#   4. Environment vkey-release-publication gates final publication after scans.
-# WinGet submission is optional and needs VKEY_STANDARD_WINGET_TOKEN.
+# Builds VKey Classic (Release x64) from source: C++ engine only, no Rust engine,
+# no Sciter, no watchdog, no browser host. Runs the CTest suite, then packs a
+# ZIP with the GPL licence and third-party notices.
+#
+# Pushing a tag vX.Y.Z publishes a release; vX.Y.Z-<suffix> (for example
+# v4.4.0-rc.1) publishes a pre-release. The tag must match the version in
+# CMakeLists.txt. The release carries the ZIP, its SHA-256 and a winget local
+# manifest whose InstallerSha256 is computed from that exact ZIP.
+#
+# Binaries are unsigned. No signing service, VirusTotal upload or winget-pkgs
+# submission is configured here.
 
 on:
   push:
+    branches:
+      - Main
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
-    inputs:
-      include_tests:
-        # Default true: a tag push always builds the tests, so anything that only
-        # breaks them stays invisible across every dispatch and then fails the
-        # release. That is exactly what the [[nodiscard]] break in
-        # CommitUndoFeatureTest did. Untick this for a deliberately quick build,
-        # not as the normal setting.
-        description: 'Include tests in the build'
-        type: boolean
-        default: true
-      include_sciter:
-        description: 'Include Sciter UI build'
-        type: boolean
-        default: true
-      include_classic:
-        description: 'Include Classic UI (Lite) build'
-        type: boolean
-        default: false
-      classic_rust:
-        description: 'DEV ONLY: allow Rust in a manual Classic build (never signed or released)'
-        type: boolean
-        default: false
-      include_engine:
-        description: 'Include vkey_engine.dll with Sciter artifact output'
-        type: boolean
-        default: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -46,1102 +27,252 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  validate:
-    runs-on: ubuntu-latest
+  build:
+    name: Build, test and package
+    runs-on: windows-2022
     outputs:
-      source-sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
 
-      - name: Check public/private file placement
-        run: python3 tools/audit/check_public_tree.py
-
-      - name: Validate release tag matches the compiled version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        env:
-          RELEASE_ENABLED: ${{ vars.VKEY_STANDARD_RELEASE_ENABLED }}
+      - name: Resolve version and release kind
+        id: meta
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [[ "$RELEASE_ENABLED" != "true" ]]; then
-            echo "Standard production release is locked." >&2
-            echo "Set VKEY_STANDARD_RELEASE_ENABLED=true only after protecting vkey-standard-release." >&2
-            exit 1
-          fi
-          version="$(sed -n 's/^project(VKey VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-          test -n "$version"
-          test "$GITHUB_REF_NAME" = "v$version"
-          tag_sha="$(git rev-list -n 1 "refs/tags/$GITHUB_REF_NAME")"
-          main_sha="$(git rev-parse refs/remotes/origin/Main)"
-          test "$tag_sha" = "$(git rev-parse HEAD)"
-          if [[ "$tag_sha" != "$main_sha" ]]; then
-            echo "$GITHUB_REF_NAME must point to the exact Main HEAD" >&2
-            echo "tag=$tag_sha Main=$main_sha" >&2
-            exit 1
-          fi
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -notmatch 'project\(VKey VERSION ([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw "cannot read the version from CMakeLists.txt"
+          }
+          $base = $Matches[1]
+          $isTag = "${env:GITHUB_REF}".StartsWith("refs/tags/")
+          if ($isTag) {
+            $tag = "${env:GITHUB_REF_NAME}"
+            if ($tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
+              throw "tag '$tag' must look like vX.Y.Z or vX.Y.Z-suffix"
+            }
+            if ($Matches[1] -ne $base) {
+              throw "tag '$tag' does not match CMakeLists.txt version $base"
+            }
+            $suffix = $Matches[2]
+            $version = "$base$suffix"
+            $prerelease = if ($suffix) { "true" } else { "false" }
+            if (-not $suffix) {
+              # A stable release has to come from Main. Pre-releases may come from any branch.
+              git fetch origin Main
+              git merge-base --is-ancestor HEAD origin/Main
+              if ($LASTEXITCODE -ne 0) { throw "stable tag $tag is not on Main" }
+            }
+          } else {
+            $version = "$base-dev"
+            $prerelease = "false"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          "tag build: $isTag, version: $version, prerelease: $prerelease"
 
-      - name: Validate manual Classic options
-        if: github.event_name == 'workflow_dispatch' && inputs.classic_rust && !inputs.include_classic
+      - name: Check public tree and asset provenance
         shell: bash
         run: |
-          echo "classic_rust requires include_classic=true" >&2
-          exit 1
-
-      - name: Audit hook-thread Rule #11.3 compliance
-        run: bash tools/audit/check_hook_thread_no_mutex.sh
-
-      - name: Check asset provenance
-        run: python3 tools/audit/check_asset_provenance.py
-
-      - name: Record immutable source SHA
-        id: source
-        shell: bash
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  # Sciter and Classic intentionally use separate build trees and artifacts.
-  # Sciter opts into Rust and remains unsigned in v4.3.
-  build-sciter:
-    needs: validate
-    if: startsWith(github.ref, 'refs/tags/') || inputs.include_sciter
-    runs-on: windows-2022
-    outputs:
-      artifact-id: ${{ steps.upload-sciter.outputs.artifact-id }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
+          python3 tools/audit/check_public_tree.py
+          python3 tools/audit/check_asset_provenance.py
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
 
-      # The engine libraries are no longer committed: they embed CC BY-NC data and
-      # are not covered by this repository's GPL-3.0 licence. They are fetched
-      # from the exact release named in extern/vkey_engine/engine.release and
-      # verified against the committed extern/vkey_engine/engine.lock, which is
-      # the trust anchor — not the download.
-      - name: Fetch prebuilt engine
-        env:
-          ENGINE_TOKEN: ${{ secrets.VKEY_ENGINE_TOKEN }}
-        shell: bash
+      - name: Configure Classic (Rust OFF, offline)
+        shell: pwsh
+        run: >
+          cmake -B build-classic -G "Visual Studio 17 2022" -A x64
+          -DVKEY_LITE_MODE=ON
+          -DVKEY_USE_RUST_ENGINE=OFF
+          -DVKEY_BUILD_WATCHDOG=OFF
+          -DVKEY_BUILD_BROWSER_HOST=OFF
+          -DVKEY_OFFLINE_CLASSIC=ON
+
+      # Fails if the offline option is missing from CMake, so a renamed or
+      # removed option cannot silently produce a networked build.
+      - name: Verify configure options took effect
+        shell: pwsh
         run: |
-          if [ -z "${ENGINE_TOKEN}" ]; then
-            echo "VKEY_ENGINE_TOKEN is unset or empty." >&2
-            echo "The engine release lives in a private repository, so the fetch needs a token." >&2
-            echo "Set the secret, or build without the engine: -DVKEY_USE_RUST_ENGINE=OFF." >&2
-            exit 1
-          fi
-          python tools/fetch_engine.py \
-            --lock extern/vkey_engine/engine.lock \
-            --dest "${{ github.workspace }}/build-engine" \
-            --repo phatMT97/VKey-rs \
-            --tag "$(tr -d '[:space:]' < extern/vkey_engine/engine.release)" \
-            --token "${ENGINE_TOKEN}"
-
-      - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DVKEY_USE_RUST_ENGINE=ON -DVKEY_ENGINE_ROOT="${{ github.workspace }}/build-engine"
-
-      - name: Build VKey
-        run: cmake --build build --config Release --target VKeyApp --parallel
-
-      - name: Build TSF DLL
-        run: cmake --build build --config Release --target VKeyTSF --parallel
-
-      - name: Build Watchdog
-        run: cmake --build build --config Release --target VKeyWatchdog --parallel
-
-      - name: Build browser host
-        run: cmake --build build --config Release --target VKeyBrowserHost --parallel
-
-      - name: Build tests
-        if: github.event_name != 'workflow_dispatch' || inputs.include_tests
-        # VKeyTestRunner lives in the optional private internal submodule.
-        # Public CI checkouts omit it; maintainer checkouts build it when present.
-        shell: bash
-        run: |
-          cmake --build build --config Release --target VKeyTests --parallel
-          if [ -f internal/tools/VKeyTestRunner/CMakeLists.txt ]; then
-            cmake --build build --config Release --target VKeyTestRunnerTests --parallel
-          fi
-
-      - name: Run tests
-        if: github.event_name != 'workflow_dispatch' || inputs.include_tests
-        run: ctest --test-dir build --build-config Release --output-on-failure
-
-      - name: Reject a same-name tampered engine
-        if: github.event_name != 'workflow_dispatch' || inputs.include_tests
-        shell: powershell
-        run: |
-          $engine = "build/tests/Release/vkey_engine.dll"
-          $bytes = [System.IO.File]::ReadAllBytes($engine)
-          $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 1
-          [System.IO.File]::WriteAllBytes($engine, $bytes)
-
-          $output = & "build/tests/Release/VKeyTests.exe" `
-            --gtest_filter=RustInputEngineTrustTest.VendoredLibraryPassesTrustChecks 2>&1
-          if ($LASTEXITCODE -eq 0) {
-            throw "tampered vkey_engine.dll was accepted"
-          }
-          # Release verifies the detached signature, so a flipped byte now fails as
-          # a bad signature rather than a bad hash. "is missing or unreadable" here
-          # means the pinned engine release predates signing — cut a new one.
-          if (($output -join "`n") -notmatch "was not produced by the VKey engine key") {
-            $output | Write-Output
-            throw "engine rejection did not report the expected trust failure"
+          $cache = Get-Content build-classic/CMakeCache.txt
+          foreach ($want in @(
+            "VKEY_LITE_MODE:BOOL=ON",
+            "VKEY_USE_RUST_ENGINE:BOOL=OFF",
+            "VKEY_BUILD_WATCHDOG:BOOL=OFF",
+            "VKEY_BUILD_BROWSER_HOST:BOOL=OFF",
+            "VKEY_OFFLINE_CLASSIC:BOOL=ON"
+          )) {
+            if ($cache -notcontains $want) { throw "CMake cache is missing $want" }
           }
 
-          & "build/tests/Release/VKeyTests.exe" `
-            --gtest_filter=EngineFactoryTest.AdvancedConfigKeepsTypingAvailable
-          if ($LASTEXITCODE -ne 0) {
-            throw "C++ fallback failed after rejecting the tampered engine"
-          }
-
-      - name: Gather unsigned Sciter binaries
-        shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force -Path unsigned-sciter-binaries
-          Copy-Item "build/Release/VKey.exe" "unsigned-sciter-binaries/" -Force
-          Copy-Item "build/Release/VKeyTSF.dll" "unsigned-sciter-binaries/" -Force
-          Copy-Item "build/Release/VKeyWatchdog.exe" "unsigned-sciter-binaries/" -Force
-          Copy-Item "build/Release/VKeyBrowserHost.exe" "unsigned-sciter-binaries/" -Force
-          Copy-Item "extern/sciter/bin/sciter.dll" "unsigned-sciter-binaries/" -Force
-
-      - name: Upload unsigned Sciter binaries
-        id: upload-sciter
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: unsigned-sciter-binaries
-          path: unsigned-sciter-binaries/
-          retention-days: 7
-
-  # Tag releases include unsigned C++-only Classic alongside unsigned Sciter.
-  # Foundation signing remains isolated in its manual workflow pending approval.
-  build-classic:
-    needs: validate
-    if: startsWith(github.ref, 'refs/tags/') || inputs.include_classic
-    runs-on: windows-2022
-    outputs:
-      artifact-id: ${{ steps.upload-classic.outputs.artifact-id }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Setup MSVC
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-        with:
-          arch: x64
-
-      - name: Fetch prebuilt engine for Classic development variant
-        if: github.event_name == 'workflow_dispatch' && inputs.classic_rust
-        env:
-          ENGINE_TOKEN: ${{ secrets.VKEY_ENGINE_TOKEN }}
-        shell: bash
-        run: |
-          if [ -z "${ENGINE_TOKEN}" ]; then
-            echo "VKEY_ENGINE_TOKEN is required for the Classic + Rust development variant." >&2
-            exit 1
-          fi
-          python tools/fetch_engine.py \
-            --lock extern/vkey_engine/engine.lock \
-            --dest "${{ github.workspace }}/build-engine" \
-            --repo phatMT97/VKey-rs \
-            --tag "$(tr -d '[:space:]' < extern/vkey_engine/engine.release)" \
-            --token "${ENGINE_TOKEN}"
-
-      - name: Configure Classic UI (C++ engine only)
-        if: github.event_name != 'workflow_dispatch' || !inputs.classic_rust
-        run: cmake -B build-classic -G "Visual Studio 17 2022" -A x64 -DVKEY_LITE_MODE=ON -DVKEY_USE_RUST_ENGINE=OFF
-
-      - name: Configure Classic + Rust development variant
-        if: github.event_name == 'workflow_dispatch' && inputs.classic_rust
-        run: cmake -B build-classic -G "Visual Studio 17 2022" -A x64 -DVKEY_LITE_MODE=ON -DVKEY_USE_RUST_ENGINE=ON -DVKEY_CLASSIC_ALLOW_RUST_ENGINE_FOR_DEV=ON -DVKEY_ENGINE_ROOT="${{ github.workspace }}/build-engine"
-
-      - name: Build Classic UI and its edition-specific TSF DLL
+      - name: Build Classic and its TSF DLL
         run: |
           cmake --build build-classic --config Release --target VKeyLite --parallel
           cmake --build build-classic --config Release --target VKeyTSF --parallel
-          cmake --build build-classic --config Release --target VKeyWatchdog --parallel
-          cmake --build build-classic --config Release --target VKeyBrowserHost --parallel
 
-      - name: Build Classic tests
-        if: github.event_name != 'workflow_dispatch' || inputs.include_tests
-        shell: bash
-        run: |
-          cmake --build build-classic --config Release --target VKeyTests --parallel
-          if [ -f internal/tools/VKeyTestRunner/CMakeLists.txt ]; then
-            cmake --build build-classic --config Release --target VKeyTestRunnerTests --parallel
-          fi
+      - name: Build tests
+        run: cmake --build build-classic --config Release --target VKeyTests --parallel
 
-      - name: Run Classic tests
-        if: github.event_name != 'workflow_dispatch' || inputs.include_tests
+      - name: Run tests
         run: ctest --test-dir build-classic --build-config Release --output-on-failure
 
-      - name: Assert Classic build has no Rust engine artifact
-        if: github.event_name != 'workflow_dispatch' || !inputs.classic_rust
-        shell: powershell
+      - name: Stage package
+        shell: pwsh
         run: |
-          $forbidden = Get-ChildItem "build-classic/Release" -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -in @("vkey_engine.dll", "vkey_engine.dll.sig", "vkey_engine.LICENSE.txt") }
-          if ($forbidden) {
-            $forbidden.FullName | Write-Output
-            throw "official Classic build contains a Rust engine artifact"
+          $out = "build-classic/Release"
+          New-Item -ItemType Directory -Force -Path dist-classic | Out-Null
+          foreach ($f in "VKeyClassic.exe", "VKeyTSF.dll") {
+            if (-not (Test-Path "$out/$f")) { throw "missing build output: $out/$f" }
+            Copy-Item "$out/$f" dist-classic/ -Force
+          }
+          Copy-Item LICENSE dist-classic/LICENSE -Force
+          Copy-Item THIRD_PARTY_NOTICES.txt dist-classic/ -Force
+          # Keep the upstream notice intact and put a Classic note in front of it.
+          # The Sciter text stays for attribution but does not apply to this ZIP.
+          $note = @(
+            "NOTE FOR VKEY CLASSIC (FolkingLabs/VKey fork)"
+            "This archive contains only VKeyClassic.exe and VKeyTSF.dll. It does NOT"
+            "contain sciter.dll, vkey_engine.dll (Rust engine), the watchdog or the"
+            "browser host. References below to files 'in this archive' describe the"
+            "upstream Sciter edition. The attributions are kept unchanged."
+            ""
+          ) -join "`r`n"
+          $orig = Get-Content THIRD_PARTY_NOTICES.txt -Raw
+          [System.IO.File]::WriteAllText("$PWD/dist-classic/THIRD_PARTY_NOTICES.txt", "$note`r`n$orig", (New-Object System.Text.UTF8Encoding($false)))
+          @(
+            "VKey Classic ${{ steps.meta.outputs.version }}"
+            "Source: https://github.com/${env:GITHUB_REPOSITORY}"
+            "Commit: ${env:GITHUB_SHA}"
+            "Licence: GPL-3.0 (see LICENSE). Third-party notices: THIRD_PARTY_NOTICES.txt"
+            "Unsigned build made by GitHub Actions from the commit above."
+          ) | Set-Content -Encoding utf8 dist-classic/SOURCE.txt
+
+          $expected = "LICENSE", "SOURCE.txt", "THIRD_PARTY_NOTICES.txt", "VKeyClassic.exe", "VKeyTSF.dll"
+          $actual = @(Get-ChildItem dist-classic -Recurse -File | Select-Object -ExpandProperty Name | Sort-Object)
+          if (Compare-Object $expected $actual) {
+            $actual | Write-Output
+            throw "package contents differ from the expected five files"
+          }
+          # Classic is C++-only and offline: none of these may enter the package.
+          if (Get-ChildItem dist-classic -Recurse -File | Where-Object { $_.Name -match '^(vkey_engine|sciter|VKeyWatchdog|VKeyBrowserHost)' }) {
+            throw "package contains a component that Classic must not ship"
+          }
+          foreach ($f in "VKeyClassic.exe", "VKeyTSF.dll") {
+            $s = Get-AuthenticodeSignature "dist-classic/$f"
+            if ($s.Status -ne "NotSigned") { throw "$f unexpectedly signed ($($s.Status))" }
           }
 
-      - name: Assert Classic development build has the Rust engine artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.classic_rust
-        shell: powershell
-        run: |
-          foreach ($path in @(
-            "build-engine/lib/win-x64/vkey_engine.dll",
-            "build-engine/lib/win-x64/vkey_engine.dll.sig"
-          )) {
-            if (-not (Test-Path $path)) {
-              throw "Classic + Rust development build is missing $path"
-            }
-          }
+      - name: Check package for unlicensed assets
+        shell: bash
+        run: python3 tools/audit/check_asset_provenance.py --dir dist-classic
 
-      - name: Gather unsigned Classic binaries
-        shell: powershell
+      - name: Create ZIP and checksum
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path unsigned-classic-binaries
-          Copy-Item "build-classic/Release/VKeyClassic.exe" "unsigned-classic-binaries/" -Force
-          Copy-Item "build-classic/Release/VKeyTSF.dll" "unsigned-classic-binaries/" -Force
-          Copy-Item "build-classic/Release/VKeyWatchdog.exe" "unsigned-classic-binaries/" -Force
-          Copy-Item "build-classic/Release/VKeyBrowserHost.exe" "unsigned-classic-binaries/" -Force
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.classic_rust }}" -eq "true") {
-            Copy-Item "build-engine/lib/win-x64/vkey_engine.dll" "unsigned-classic-binaries/" -Force
-            Copy-Item "build-engine/lib/win-x64/vkey_engine.dll.sig" "unsigned-classic-binaries/" -Force
-            Copy-Item "extern/vkey_engine/LICENSE" "unsigned-classic-binaries/vkey_engine.LICENSE.txt" -Force
-          }
+          $version = "${{ steps.meta.outputs.version }}"
+          $zip = "VKeyClassic-$version-x64.zip"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "dist-classic/*" -DestinationPath "release-assets/$zip"
+          $hash = (Get-FileHash "release-assets/$zip" -Algorithm SHA256).Hash
+          "$($hash.ToLower())  $zip" | Set-Content -Encoding ascii "release-assets/$zip.sha256"
+          "$zip $hash"
 
-      - name: Upload unsigned Classic binaries
-        id: upload-classic
+      # Only tag builds have a download URL, so only they get a manifest. The hash
+      # is read back from the ZIP that is uploaded, never typed in.
+      - name: Render winget manifest
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${env:GITHUB_REF_NAME}"
+          $zip = "VKeyClassic-$version-x64.zip"
+          $hash = (Get-FileHash "release-assets/$zip" -Algorithm SHA256).Hash.ToUpper()
+          $url = "https://github.com/${env:GITHUB_REPOSITORY}/releases/download/$tag/$zip"
+          $map = @{
+            '@VERSION@'          = $version
+            '@TAG@'              = $tag
+            '@RELEASE_DATE@'     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+            '@INSTALLER_URL@'    = $url
+            '@INSTALLER_SHA256@' = $hash
+          }
+          $dir = "release-assets/winget-manifest"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($t in Get-ChildItem manifests/FolkingLabs.VKeyClassic -Filter *.template) {
+            $text = Get-Content $t.FullName -Raw
+            foreach ($k in $map.Keys) { $text = $text.Replace($k, $map[$k]) }
+            if ($text -match '@[A-Z_]+@') { throw "unrendered token in $($t.Name): $($Matches[0])" }
+            $name = $t.Name -replace '\.template$', ''
+            [System.IO.File]::WriteAllText("$dir/$name", $text, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          $inst = Get-Content "$dir/FolkingLabs.VKeyClassic.installer.yaml" -Raw
+          if ($inst -notmatch "InstallerSha256: $hash") { throw "installer manifest hash mismatch" }
+          # Validate when winget exists on the runner; the hosted image may not ship it.
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest $dir
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+          } else {
+            "winget not available on this runner; skipped winget validate"
+          }
+          # Move (not copy) so nothing is deleted recursively; the folder is then empty.
+          Get-ChildItem -LiteralPath $dir -File | Move-Item -Destination release-assets -Force
+          Remove-Item -LiteralPath $dir
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: unsigned-classic-binaries
-          path: unsigned-classic-binaries/
-          retention-days: 7
-
-  package:
-    name: Package without release-write permission
-    needs: [validate, build-sciter, build-classic]
-    if: >-
-      always() &&
-      needs.validate.result == 'success' &&
-      (needs.build-sciter.result == 'success' || needs.build-classic.result == 'success') &&
-      (needs.build-sciter.result == 'success' || needs.build-sciter.result == 'skipped') &&
-      (needs.build-classic.result == 'success' || needs.build-classic.result == 'skipped')
-    runs-on: windows-2022
-    outputs:
-      release-assets-artifact-id: ${{ steps.upload-release-assets.outputs.artifact-id }}
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Download unsigned Sciter binaries
-        if: needs.build-sciter.result == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: unsigned-sciter-binaries
-          path: sciter-binaries
-
-      # Foundation signing is deliberately unavailable in this mixed workflow.
-      # Only vkeyclassic-foundation-signing.yml may submit the isolated three-file
-      # artifact after configuring VKEY_FOUNDATION_BUILD=ON.
-      - name: Download unsigned Classic binaries
-        if: needs.build-classic.result == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: unsigned-classic-binaries
-          path: classic-binaries
-
-      - name: Reconstruct artifact layout
-        shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force -Path upload-payload
-          
-          if ("${{ needs.build-sciter.result }}" -eq "success") {
-            New-Item -ItemType Directory -Force -Path dist
-            Copy-Item "sciter-binaries/VKey.exe" "dist/" -Force
-            Copy-Item "sciter-binaries/VKeyTSF.dll" "dist/" -Force
-            Copy-Item "sciter-binaries/sciter.dll" "dist/" -Force
-            # Required: Sciter.JS is BSD 3-Clause, whose clause 2 makes the
-            # notice a condition of binary redistribution. It has to be inside
-            # the archive, not only in the source repo.
-            Copy-Item "THIRD_PARTY_NOTICES.txt" "dist/" -Force
-
-            # Extensions are staged outside the zip archive
-            Copy-Item "sciter-binaries/VKeyWatchdog.exe" "." -Force
-            Copy-Item "sciter-binaries/VKeyBrowserHost.exe" "." -Force
-
-            if ("${{ startsWith(github.ref, 'refs/tags/') }}" -eq "true" -or "${{ needs.build-classic.result }}" -eq "success") {
-              New-Item -ItemType Directory -Force -Path upload-payload/sciter
-              Copy-Item "dist/*" "upload-payload/sciter/" -Force
-              Copy-Item "VKeyWatchdog.exe" "upload-payload/sciter/" -Force
-              Copy-Item "VKeyBrowserHost.exe" "upload-payload/sciter/" -Force
-            }
-            else {
-              Copy-Item "dist/*" "upload-payload/" -Force
-              Copy-Item "VKeyWatchdog.exe" "upload-payload/" -Force
-              Copy-Item "VKeyBrowserHost.exe" "upload-payload/" -Force
-            }
-          }
-          
-          if ("${{ needs.build-classic.result }}" -eq "success") {
-            New-Item -ItemType Directory -Force -Path dist-classic
-            Copy-Item "classic-binaries/VKeyClassic.exe" "dist-classic/" -Force
-            # VKeyTSF.dll is REQUIRED — RegisterTsf() does LoadLibrary("<exe-dir>\VKeyTSF.dll").
-            # Without it the Classic build cannot register TSF even when run elevated (issue #199).
-            # This TSF DLL comes from the Rust-OFF Classic tree; never reuse the
-            # same-named Rust-enabled DLL produced by the Sciter job.
-            Copy-Item "classic-binaries/VKeyTSF.dll" "dist-classic/" -Force
-            Copy-Item "THIRD_PARTY_NOTICES.txt" "dist-classic/" -Force
-            if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.classic_rust }}" -eq "true") {
-              Copy-Item "classic-binaries/vkey_engine.dll" "dist-classic/" -Force
-              Copy-Item "classic-binaries/vkey_engine.dll.sig" "dist-classic/" -Force
-              Copy-Item "classic-binaries/vkey_engine.LICENSE.txt" "dist-classic/" -Force
-            }
-            # Companion release names differ by edition; keep their build bytes
-            # intact so the hashes embedded in VKeyClassic.exe still match.
-            Copy-Item "classic-binaries/VKeyWatchdog.exe" "VKeyClassicWatchdog.exe" -Force
-            Copy-Item "classic-binaries/VKeyBrowserHost.exe" "VKeyClassicBrowserHost.exe" -Force
-            if ("${{ needs.build-sciter.result }}" -ne "success") {
-              Copy-Item "dist-classic/*" "upload-payload/" -Force
-              Copy-Item "classic-binaries/VKeyWatchdog.exe" "upload-payload/" -Force
-              Copy-Item "classic-binaries/VKeyBrowserHost.exe" "upload-payload/" -Force
-            }
-            else {
-              New-Item -ItemType Directory -Force -Path upload-payload/classic
-              Copy-Item "dist-classic/*" "upload-payload/classic/" -Force
-              Copy-Item "classic-binaries/VKeyWatchdog.exe" "upload-payload/classic/" -Force
-              Copy-Item "classic-binaries/VKeyBrowserHost.exe" "upload-payload/classic/" -Force
-            }
-          }
-
-      - name: Assert combined workflow remains unsigned
-        shell: powershell
-        run: |
-          if ("${{ needs.build-sciter.result }}" -eq "success") {
-            foreach ($path in @("dist/VKey.exe", "dist/VKeyTSF.dll", "VKeyWatchdog.exe", "VKeyBrowserHost.exe")) {
-              $signature = Get-AuthenticodeSignature $path
-              if ($signature.Status -ne "NotSigned") {
-                throw "Sciter-owned binary must remain unsigned: $path ($($signature.Status))"
-              }
-            }
-          }
-
-          if ("${{ needs.build-classic.result }}" -eq "success") {
-            foreach ($path in @("dist-classic/VKeyClassic.exe", "dist-classic/VKeyTSF.dll", "VKeyClassicWatchdog.exe", "VKeyClassicBrowserHost.exe")) {
-              $signature = Get-AuthenticodeSignature $path
-              if ($signature.Status -ne "NotSigned") {
-                throw "combined workflow must not carry a Foundation signature: $path"
-              }
-            }
-          }
-
-      # The engine libraries are no longer committed: they embed CC BY-NC data and
-      # are not covered by this repository's GPL-3.0 licence. They are fetched
-      # from the exact release named in extern/vkey_engine/engine.release and
-      # verified against the committed extern/vkey_engine/engine.lock, which is
-      # the trust anchor — not the download.
-      - name: Fetch prebuilt engine
-        if: needs.build-sciter.result == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.include_engine)
-        env:
-          ENGINE_TOKEN: ${{ secrets.VKEY_ENGINE_TOKEN }}
-        shell: bash
-        run: |
-          if [ -z "${ENGINE_TOKEN}" ]; then
-            echo "VKEY_ENGINE_TOKEN is unset or empty." >&2
-            echo "The engine release lives in a private repository, so the fetch needs a token." >&2
-            echo "Set the secret, or build without the engine: -DVKEY_USE_RUST_ENGINE=OFF." >&2
-            exit 1
-          fi
-          python tools/fetch_engine.py \
-            --lock extern/vkey_engine/engine.lock \
-            --dest "${{ github.workspace }}/build-engine" \
-            --repo phatMT97/VKey-rs \
-            --tag "$(tr -d '[:space:]' < extern/vkey_engine/engine.release)" \
-            --token "${ENGINE_TOKEN}"
-
-      - name: Stage external engine asset
-        if: needs.build-sciter.result == 'success' && (startsWith(github.ref, 'refs/tags/') || inputs.include_engine)
-        shell: powershell
-        run: |
-          Copy-Item "${{ github.workspace }}/build-engine/lib/win-x64/vkey_engine.dll" "vkey_engine.dll" -Force
-          # Release builds verify this signature instead of the lock hash, so the
-          # engine without it is unloadable. Fail here rather than ship half of it.
-          $sig = "${{ github.workspace }}/build-engine/lib/win-x64/vkey_engine.dll.sig"
-          if (-not (Test-Path $sig)) {
-            # ASCII only inside a PowerShell string: `shell: powershell` is 5.1 and
-            # reads the generated .ps1 as ANSI, so an em dash decodes to a smart
-            # quote that closes the string and breaks the parser.
-            throw "vkey_engine.dll.sig is missing - the pinned engine release predates signing"
-          }
-          Copy-Item $sig "vkey_engine.dll.sig" -Force
-          # The engine is not covered by this repository's GPL-3.0 license and
-          # embeds CC BY-NC data, so its license text has to travel with the
-          # binary wherever the binary goes — as a sibling release asset for a
-          # tag, and inside the payload for a workflow_dispatch test build.
-          Copy-Item "extern/vkey_engine/LICENSE" "vkey_engine.LICENSE.txt" -Force
-          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.include_engine }}" -eq "true") {
-            Copy-Item "${{ github.workspace }}/build-engine/lib/win-x64/vkey_engine.dll" "upload-payload/vkey_engine.dll" -Force
-            Copy-Item $sig "upload-payload/vkey_engine.dll.sig" -Force
-            Copy-Item "extern/vkey_engine/LICENSE" "upload-payload/vkey_engine.LICENSE.txt" -Force
-          }
-
-      - name: Assert engine remains outside app packages
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: powershell
-        run: |
-          $forbidden = @(
-            "classic-binaries/vkey_engine.dll",
-            "classic-binaries/vkey_engine.dll.sig",
-            "dist/vkey_engine.dll",
-            "dist-classic/vkey_engine.dll",
-            "dist/vkey_engine.dll.sig",
-            "dist-classic/vkey_engine.dll.sig"
-          )
-          foreach ($path in $forbidden) {
-            if (Test-Path $path) {
-              throw "external engine entered app packaging: $path"
-            }
-          }
-          if (-not (Test-Path "vkey_engine.dll")) {
-            throw "external engine release asset is missing"
-          }
-          if (-not (Test-Path "vkey_engine.dll.sig")) {
-            throw "external engine signature is missing next to the release asset"
-          }
-          # The engine is noncommercial-only and embeds CC BY-NC data. Shipping it
-          # without its license text is the failure this assertion exists to stop.
-          if (-not (Test-Path "vkey_engine.LICENSE.txt")) {
-            throw "external engine license is missing next to the release asset"
-          }
-
-      # Last gate before anything is archived: the payload is exactly what a
-      # licensing scanner downloads and inspects, so check it rather than trusting
-      # that the tracked-file gate covered everything that reached it.
-      - name: Check release payload for unlicensed assets
-        shell: bash
-        run: python3 tools/audit/check_asset_provenance.py --dir upload-payload
-
-      # --- Zip releases ---
-      - name: Zip Release
-        if: startsWith(github.ref, 'refs/tags/') && needs.build-sciter.result == 'success'
-        shell: powershell
-        run: |
-          $expected = @(
-            "THIRD_PARTY_NOTICES.txt",
-            "VKey.exe",
-            "VKeyTSF.dll",
-            "sciter.dll"
-          ) | Sort-Object
-          $actual = @(
-            Get-ChildItem "dist" -File |
-              Select-Object -ExpandProperty Name |
-              Sort-Object
-          )
-          $directories = @(Get-ChildItem "dist" -Directory -Recurse)
-          if ($directories.Count -ne 0 -or (Compare-Object $expected $actual)) {
-            $directories.FullName | Write-Output
-            $actual | Write-Output
-            throw "Sciter release package differs from the four-file allowlist"
-          }
-          Compress-Archive -Path "dist/*" -DestinationPath VKey-x64.zip
-
-      - name: Zip Classic Release
-        if: startsWith(github.ref, 'refs/tags/') && needs.build-classic.result == 'success'
-        shell: powershell
-        run: |
-          $expected = @(
-            "THIRD_PARTY_NOTICES.txt",
-            "VKeyClassic.exe",
-            "VKeyTSF.dll"
-          ) | Sort-Object
-          $actual = @(
-            Get-ChildItem "dist-classic" -File |
-              Select-Object -ExpandProperty Name |
-              Sort-Object
-          )
-          $directories = @(Get-ChildItem "dist-classic" -Directory -Recurse)
-          if ($directories.Count -ne 0 -or (Compare-Object $expected $actual)) {
-            $directories.FullName | Write-Output
-            $actual | Write-Output
-            throw "Classic release package differs from the three-file allowlist"
-          }
-          Compress-Archive -Path "dist-classic/*" -DestinationPath VKeyClassic-x64.zip
-
-      # --- SHA-256 checksums ---
-      - name: Generate SHA-256 checksums
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: powershell
-        run: |
-          # Generate SHA-256 sidecars used by VerifyDownloadedZip (SEC-001)
-          # Format: "<hash>  <filename>" (GNU coreutils sha256sum compatible)
-          $files = @()
-          if ("${{ needs.build-sciter.result }}" -eq "success") {
-            $files += "VKey-x64.zip"
-            $files += "VKeyBrowserHost.exe"
-            $files += "VKeyWatchdog.exe"
-          }
-          if ("${{ needs.build-classic.result }}" -eq "success") {
-            $files += "VKeyClassic-x64.zip"
-            $files += "VKeyClassicBrowserHost.exe"
-            $files += "VKeyClassicWatchdog.exe"
-          }
-          $files += "vkey_engine.dll"
-          $files += "vkey_engine.dll.sig"
-          foreach ($file in $files) {
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-            "$hash  $file" | Out-File -Encoding ascii "$file.sha256"
-          }
-
-      - name: Upload immutable standard-release assets
-        id: upload-release-assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: standard-release-assets-${{ github.ref_name }}
-          path: |
-            RELEASE_NOTES.md
-            VKey-x64.zip
-            VKey-x64.zip.sha256
-            VKeyBrowserHost.exe
-            VKeyBrowserHost.exe.sha256
-            VKeyWatchdog.exe
-            VKeyWatchdog.exe.sha256
-            VKeyClassic-x64.zip
-            VKeyClassic-x64.zip.sha256
-            VKeyClassicBrowserHost.exe
-            VKeyClassicBrowserHost.exe.sha256
-            VKeyClassicWatchdog.exe
-            VKeyClassicWatchdog.exe.sha256
-            vkey_engine.dll
-            vkey_engine.dll.sha256
-            vkey_engine.dll.sig
-            vkey_engine.dll.sig.sha256
-            vkey_engine.LICENSE.txt
+          name: vkeyclassic-${{ steps.meta.outputs.version }}
+          path: release-assets/*
+          retention-days: 14
           if-no-files-found: error
-          retention-days: 30
 
-      - name: Select final artifact name
-        id: artifact-name
-        shell: bash
-        run: |
-          has_sciter="${{ needs.build-sciter.result == 'success' }}"
-          has_classic="${{ needs.build-classic.result == 'success' }}"
-          has_classic_rust="${{ inputs.classic_rust }}"
-
-          if [[ "$has_sciter" == "true" && "$has_classic" == "true" ]]; then
-            if [[ "$has_classic_rust" == "true" ]]; then
-              name="VKey-Sciter-Classic-Rust-DEV-x64"
-            else
-              name="VKey-Sciter-Classic-x64"
-            fi
-          elif [[ "$has_sciter" == "true" ]]; then
-            name="VKey-Sciter-x64"
-          elif [[ "$has_classic_rust" == "true" ]]; then
-            name="VKey-Classic-Rust-DEV-x64"
-          else
-            name="VKey-Classic-x64"
-          fi
-
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-
-      - name: Upload final artifact
-        id: upload-final
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ steps.artifact-name.outputs.name }}
-          path: upload-payload/
-
-
-  publish-release:
-    name: Sign, attest and stage the release draft
+  release:
+    name: Publish GitHub release
+    needs: build
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [validate, build-sciter, build-classic, package]
-    outputs:
-      asset-manifest: ${{ steps.stage-release.outputs.asset-manifest }}
-    runs-on: windows-2022
-    environment:
-      name: vkey-standard-release
-      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    runs-on: ubuntu-latest
     permissions:
-      actions: read
-      artifact-metadata: write
-      attestations: write
       contents: write
-      id-token: write
     steps:
-      - name: Checkout validated release source without persisted credentials
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          ref: ${{ needs.validate.outputs.source-sha }}
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-          submodules: false
+          name: vkeyclassic-${{ needs.build.outputs.version }}
+          path: release-assets
 
-      - name: Revalidate tag and Main after environment approval
-        shell: bash
+      - name: Create release
         env:
-          EXPECTED_SHA: ${{ needs.validate.outputs.source-sha }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        shell: bash
         run: |
           set -euo pipefail
-          tag_sha="$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")"
-          source_sha="$(git rev-parse HEAD)"
-          main_sha="$(git rev-parse refs/remotes/origin/Main)"
-          if [[ "$tag_sha" != "$EXPECTED_SHA" || "$source_sha" != "$EXPECTED_SHA" || "$main_sha" != "$EXPECTED_SHA" ]]; then
-            echo "release tag, validated source, or Main changed while waiting for approval" >&2
-            echo "tag=$tag_sha source=$source_sha Main=$main_sha expected=$EXPECTED_SHA" >&2
-            exit 1
-          fi
+          ls -l release-assets
+          cat > notes.md <<EOF
+          VKey Classic ${VERSION} (Windows x64), built from source by GitHub Actions.
 
-      - name: Download exact release-assets artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.package.outputs.release-assets-artifact-id }}
-          path: ${{ runner.temp }}/release-assets
-          merge-multiple: true
-
-      - name: Verify immutable release assets and archive contents
-        shell: powershell
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "release-assets"
-          $expected = @(
-            "RELEASE_NOTES.md",
-            "VKey-x64.zip",
-            "VKey-x64.zip.sha256",
-            "VKeyBrowserHost.exe",
-            "VKeyBrowserHost.exe.sha256",
-            "VKeyWatchdog.exe",
-            "VKeyWatchdog.exe.sha256",
-            "VKeyClassic-x64.zip",
-            "VKeyClassic-x64.zip.sha256",
-            "VKeyClassicBrowserHost.exe",
-            "VKeyClassicBrowserHost.exe.sha256",
-            "VKeyClassicWatchdog.exe",
-            "VKeyClassicWatchdog.exe.sha256",
-            "vkey_engine.dll",
-            "vkey_engine.dll.sha256",
-            "vkey_engine.dll.sig",
-            "vkey_engine.dll.sig.sha256",
-            "vkey_engine.LICENSE.txt"
-          ) | Sort-Object
-          $actual = @(
-            Get-ChildItem $root -File |
-              Select-Object -ExpandProperty Name |
-              Sort-Object
-          )
-          $directories = @(Get-ChildItem $root -Directory -Recurse)
-          if ($directories.Count -ne 0 -or (Compare-Object $expected $actual)) {
-            $directories.FullName | Write-Output
-            $actual | Write-Output
-            throw "Release artifact differs from the eighteen-file allowlist"
-          }
-
-          foreach ($name in @(
-            "VKey-x64.zip",
-            "VKeyBrowserHost.exe",
-            "VKeyWatchdog.exe",
-            "VKeyClassic-x64.zip",
-            "VKeyClassicBrowserHost.exe",
-            "VKeyClassicWatchdog.exe",
-            "vkey_engine.dll",
-            "vkey_engine.dll.sig"
-          )) {
-            $path = Join-Path $root $name
-            $line = (Get-Content "$path.sha256" -Raw).Trim()
-            $pattern = "^([0-9a-f]{64})  $([regex]::Escape($name))$"
-            if ($line -notmatch $pattern) {
-              throw "Malformed SHA-256 sidecar for $name"
-            }
-            $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
-            if ($hash -ne $Matches[1]) {
-              throw "SHA-256 sidecar does not match $name"
-            }
-          }
-
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $packageEntries = @{
-            "VKey-x64.zip" = @("THIRD_PARTY_NOTICES.txt", "VKey.exe", "VKeyTSF.dll", "sciter.dll")
-            "VKeyClassic-x64.zip" = @("THIRD_PARTY_NOTICES.txt", "VKeyClassic.exe", "VKeyTSF.dll")
-          }
-          foreach ($archiveName in $packageEntries.Keys) {
-            $expectedEntries = @($packageEntries[$archiveName] | Sort-Object)
-            $archive = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $root $archiveName))
-            try {
-              $entries = @(
-                $archive.Entries |
-                  Where-Object { -not [string]::IsNullOrEmpty($_.Name) } |
-                  ForEach-Object { $_.FullName.Replace("\", "/") } |
-                  Sort-Object
-              )
-              if (Compare-Object $expectedEntries $entries) {
-                $entries | Write-Output
-                throw "$archiveName differs from its edition-specific package allowlist"
-              }
-            }
-            finally {
-              $archive.Dispose()
-            }
-          }
-
-      - name: Sign and verify update packages with the project key
-        shell: pwsh
-        env:
-          VKEY_UPDATE_PRIVATE_KEY: ${{ secrets.VKEY_UPDATE_PRIVATE_KEY }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:VKEY_UPDATE_PRIVATE_KEY -notmatch '^[0-9a-f]{64}$') {
-            throw "Protected environment VKEY_UPDATE_PRIVATE_KEY is missing or malformed"
-          }
-          $root = Join-Path $env:RUNNER_TEMP "release-assets"
-          $header = Get-Content "src/core/security/UpdateSigningKey.h" -Raw
-          $publicHex = [regex]::Match($header, 'kUpdateSigningPublicKey\[\] = "([0-9a-f]{128})"').Groups[1].Value
-          if ($publicHex.Length -ne 128) { throw "Update public key is missing" }
-          $parameters = [System.Security.Cryptography.ECParameters]::new()
-          $parameters.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
-          $point = [System.Security.Cryptography.ECPoint]::new()
-          $point.X = [Convert]::FromHexString($publicHex.Substring(0, 64))
-          $point.Y = [Convert]::FromHexString($publicHex.Substring(64, 64))
-          $parameters.Q = $point
-          $parameters.D = [Convert]::FromHexString($env:VKEY_UPDATE_PRIVATE_KEY)
-          $signer = [System.Security.Cryptography.ECDsa]::Create()
-          try {
-            $signer.ImportParameters($parameters)
-            $version = [version]$env:GITHUB_REF_NAME.TrimStart('v')
-            [uint32]$packedVersion = ($version.Major -shl 16) -bor ($version.Minor -shl 8) -bor $version.Build
-            $releaseJson = & gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json assets 2>$null
-            $existing = @()
-            if ($LASTEXITCODE -eq 0) { $existing = @(($releaseJson | ConvertFrom-Json).assets.name) }
-            $global:LASTEXITCODE = 0
-            $packages = [ordered]@{ "VKey-x64.zip" = 1; "VKeyClassic-x64.zip" = 2 }
-            foreach ($package in $packages.GetEnumerator()) {
-              $name = $package.Key
-              $digest = [Convert]::FromHexString((Get-FileHash (Join-Path $root $name) -Algorithm SHA256).Hash)
-              [byte[]]$prefix = [BitConverter]::GetBytes($packedVersion) + [BitConverter]::GetBytes([uint32]$package.Value)
-              [byte[]]$payload = [Text.Encoding]::ASCII.GetBytes("VKEYUPD1") + $digest + $prefix
-              $signaturePath = Join-Path $root "$name.sig"
-              if ($existing -contains "$name.sig") {
-                & gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern "$name.sig" --dir $root
-                if ($LASTEXITCODE -ne 0) { throw "Cannot retrieve existing package signature" }
-                $receipt = [IO.File]::ReadAllBytes($signaturePath)
-                if ($receipt.Length -ne 72 -or [BitConverter]::ToString($receipt[0..7]) -ne [BitConverter]::ToString($prefix)) {
-                  throw "Existing package signature metadata differs"
-                }
-                [byte[]]$signature = $receipt[8..71]
-              } else {
-                $signature = $signer.SignData($payload, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                  [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
-                [IO.File]::WriteAllBytes($signaturePath, [byte[]]($prefix + $signature))
-              }
-              if (-not $signer.VerifyData($payload, $signature, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                  [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)) {
-                throw "Package signature verification failed: $name"
-              }
-              Write-Host "Verified signed update package: $name"
-            }
-          } finally { $signer.Dispose() }
-
-      - name: Attest VKey archives
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/release-assets/VKey-x64.zip
-            ${{ runner.temp }}/release-assets/VKeyClassic-x64.zip
-            ${{ runner.temp }}/release-assets/VKey-x64.zip.sig
-            ${{ runner.temp }}/release-assets/VKeyClassic-x64.zip.sig
-
-      - name: Attest edition-specific companions
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/release-assets/VKeyWatchdog.exe
-            ${{ runner.temp }}/release-assets/VKeyBrowserHost.exe
-            ${{ runner.temp }}/release-assets/VKeyClassicWatchdog.exe
-            ${{ runner.temp }}/release-assets/VKeyClassicBrowserHost.exe
-
-      - name: Attest external engine and detached signature
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/release-assets/vkey_engine.dll
-            ${{ runner.temp }}/release-assets/vkey_engine.dll.sig
-
-      - name: Stage draft without overwriting release assets
-        id: stage-release
-        # PowerShell 5.1 treats gh's expected "not found" stderr as a fatal error.
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "release-assets"
-          $releaseJson = & gh release view $env:RELEASE_TAG `
-            --repo $env:GITHUB_REPOSITORY `
-            --json tagName,isDraft 2>$null
-          $releaseExists = $LASTEXITCODE -eq 0
-          $releaseWasDraft = $false
-          if ($releaseExists) {
-            $release = $releaseJson | ConvertFrom-Json
-            if ($release.tagName -ne $env:RELEASE_TAG) {
-              throw "Existing release does not match $env:RELEASE_TAG"
-            }
-            $releaseWasDraft = [bool]$release.isDraft
-          }
-          else {
-            & gh release create $env:RELEASE_TAG `
-              --repo $env:GITHUB_REPOSITORY `
-              --verify-tag `
-              --draft `
-              --title $env:RELEASE_TAG `
-              --notes-file (Join-Path $root "RELEASE_NOTES.md")
-            if ($LASTEXITCODE -ne 0) {
-              throw "Unable to create the draft release for $env:RELEASE_TAG"
-            }
-            $releaseWasDraft = $true
-          }
-
-          $remoteAssets = @(
-            & gh release view $env:RELEASE_TAG `
-              --repo $env:GITHUB_REPOSITORY `
-              --json assets `
-              --jq '.assets[].name'
-          )
-          if ($LASTEXITCODE -ne 0) {
-            throw "Unable to inspect existing release assets"
-          }
-
-          # Preflight every same-name asset before changing the Release. Reruns
-          # are idempotent only when existing bytes are identical.
-          $assets = @(
-            "VKey-x64.zip.sig",
-            "VKeyClassic-x64.zip.sig",
-            "VKey-x64.zip.sha256",
-            "VKeyBrowserHost.exe.sha256",
-            "VKeyWatchdog.exe.sha256",
-            "VKeyClassic-x64.zip.sha256",
-            "VKeyClassicBrowserHost.exe.sha256",
-            "VKeyClassicWatchdog.exe.sha256",
-            "vkey_engine.dll.sha256",
-            "vkey_engine.dll.sig.sha256",
-            "vkey_engine.dll.sig",
-            "vkey_engine.LICENSE.txt",
-            "VKey-x64.zip",
-            "VKeyBrowserHost.exe",
-            "VKeyWatchdog.exe",
-            "VKeyClassic-x64.zip",
-            "VKeyClassicBrowserHost.exe",
-            "VKeyClassicWatchdog.exe",
-            "vkey_engine.dll"
-          )
-          $missingAssets = @()
-          foreach ($asset in $assets) {
-            $localPath = Join-Path $root $asset
-            if ($remoteAssets -contains $asset) {
-              $downloadDir = Join-Path $env:RUNNER_TEMP "existing-$asset"
-              New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
-              & gh release download $env:RELEASE_TAG `
-                --repo $env:GITHUB_REPOSITORY `
-                --pattern $asset `
-                --dir $downloadDir
-              if ($LASTEXITCODE -ne 0) {
-                throw "Unable to download existing release asset: $asset"
-              }
-              $remotePath = Join-Path $downloadDir $asset
-              $localHash = (Get-FileHash $localPath -Algorithm SHA256).Hash
-              $remoteHash = (Get-FileHash $remotePath -Algorithm SHA256).Hash
-              if ($localHash -ne $remoteHash) {
-                throw "Refusing to overwrite different existing release asset: $asset"
-              }
-              Write-Host "Existing $asset is byte-identical; keeping it."
-            }
-            else {
-              $missingAssets += $asset
-            }
-          }
-
-          # Verification material precedes executable/archive payloads. If the
-          # network fails, rerunning fills the missing set without overwrites.
-          foreach ($asset in $missingAssets) {
-            & gh release upload $env:RELEASE_TAG (Join-Path $root $asset) `
-              --repo $env:GITHUB_REPOSITORY
-            if ($LASTEXITCODE -ne 0) {
-              throw "Failed to upload release asset without overwrite: $asset"
-            }
-          }
-
-          $manifest = [ordered]@{}
-          foreach ($asset in $assets) {
-            $manifest[$asset] = (Get-FileHash (Join-Path $root $asset) -Algorithm SHA256).Hash.ToLower()
-          }
-          "asset-manifest=$($manifest | ConvertTo-Json -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Draft ready for scanning and final publication review."
-
-  virustotal-scan:
-    name: Scan release assets with VirusTotal
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [validate, publish-release]
-    runs-on: windows-2022
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout the validated source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.validate.outputs.source-sha }}
-          fetch-depth: 1
-          persist-credentials: false
-          submodules: false
-
-      - name: Download release assets to scan
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "vt-scan-assets"
-          & gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY `
-            --pattern "VKey-x64.zip" `
-            --pattern "VKeyClassic-x64.zip" `
-            --pattern "vkey_engine.dll" `
-            --dir $root
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download assets for VirusTotal scanning" }
-
-      - name: Run VirusTotal scanner & update release
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
-          PYTHONUTF8: "1"
-        run: |
-          python tools/virustotal_scan.py \
-            --dir "$RUNNER_TEMP/vt-scan-assets" \
-            --tag "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY"
-
-  finalize-release:
-    name: Publish the reviewed draft release
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [validate, publish-release, virustotal-scan]
-    runs-on: windows-2022
-    environment:
-      name: vkey-release-publication
-      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout the validated source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.validate.outputs.source-sha }}
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-          submodules: false
-
-      - name: Verify the staged assets and publish
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          EXPECTED_SHA: ${{ needs.validate.outputs.source-sha }}
-          EXPECTED_ASSETS: ${{ needs.publish-release.outputs.asset-manifest }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $tagSha = & git rev-list -n 1 "refs/tags/$env:RELEASE_TAG"
-          if ($LASTEXITCODE -ne 0 -or $tagSha.Trim() -ne $env:EXPECTED_SHA) { throw "Release tag changed after staging" }
-          $expected = $env:EXPECTED_ASSETS | ConvertFrom-Json -AsHashtable
-          if ($expected.Count -ne 19) { throw "Staged release manifest is incomplete" }
-          $root = Join-Path $env:RUNNER_TEMP "publication-check"
-          & gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --dir $root
-          if ($LASTEXITCODE -ne 0) { throw "Cannot download the staged release" }
-          $actual = @(Get-ChildItem $root -File)
-          if ($actual.Count -ne $expected.Count -or @(Get-ChildItem $root -Directory -Recurse).Count -ne 0) {
-            throw "Draft asset set changed after staging"
-          }
-          foreach ($file in $actual) {
-            if (-not $expected.ContainsKey($file.Name) -or
-                (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower() -ne $expected[$file.Name]) {
-              throw "Draft asset changed after staging: $($file.Name)"
-            }
-          }
-          & gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false --latest
-          if ($LASTEXITCODE -ne 0) { throw "Unable to publish the reviewed draft" }
-
-
-  submit-sciter-winget:
-    name: Submit standard release to WinGet
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: finalize-release
-    runs-on: windows-2022
-    environment:
-      name: vkey-standard-release
-      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
-    permissions:
-      contents: read
-    env:
-      WINGET_TOKEN: ${{ secrets.VKEY_STANDARD_WINGET_TOKEN }}
-    steps:
-      # winget-releaser only updates an existing package. PhatMT97.VKey must
-      # already be seeded as zip + NestedInstaller in microsoft/winget-pkgs.
-      - name: Submit VKey (Sciter) to WinGet
-        if: env.WINGET_TOKEN != ''
-        uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
-        with:
-          identifier: PhatMT97.VKey
-          installers-regex: '^VKey-x64\.zip$'
-          token: ${{ secrets.VKEY_STANDARD_WINGET_TOKEN }}
-
-      - name: Report missing WinGet credential
-        if: env.WINGET_TOKEN == ''
-        shell: bash
-        run: echo "WinGet submission skipped; configure VKEY_STANDARD_WINGET_TOKEN in vkey-standard-release." >> "$GITHUB_STEP_SUMMARY"
-
-  submit-classic-winget:
-    name: Submit unsigned Classic release to WinGet
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: finalize-release
-    runs-on: windows-2022
-    environment:
-      name: vkey-standard-release
-      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
-    permissions:
-      contents: read
-    env:
-      WINGET_TOKEN: ${{ secrets.VKEY_STANDARD_WINGET_TOKEN }}
-    steps:
-      - name: Submit VKey Classic to WinGet
-        if: env.WINGET_TOKEN != ''
-        uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
-        with:
-          identifier: PhatMT97.VKey.Classic
-          installers-regex: '^VKeyClassic-x64\.zip$'
-          token: ${{ secrets.VKEY_STANDARD_WINGET_TOKEN }}
-
-      - name: Report missing WinGet credential
-        if: env.WINGET_TOKEN == ''
-        shell: bash
-        run: echo "WinGet submission skipped; configure VKEY_STANDARD_WINGET_TOKEN in vkey-standard-release." >> "$GITHUB_STEP_SUMMARY"
+          - Unsigned. SmartScreen or antivirus may warn. Check the SHA-256 in \`VKeyClassic-${VERSION}-x64.zip.sha256\` before running.
+          - Classic edition only: C++ engine, no Rust engine, no Sciter, no watchdog, no browser host.
+          - Install with winget from a local manifest: download the three \`FolkingLabs.VKeyClassic*.yaml\` files into one folder, then run \`winget install --manifest <folder>\`. See docs/CLASSIC_FORK_BUILD.md.
+          EOF
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); else flags+=(--latest); fi
+          gh release create "$TAG" release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "VKey Classic $VERSION" \
+            --notes-file notes.md \
+            "${flags[@]}"

@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "UpdateSecurity.h"
-#include "CancelableBindStatusCallback.h"
 #include "core/Version.h"
+#if !defined(VKEY_CLASSIC_OFFLINE)
+#include "CancelableBindStatusCallback.h"
 #include "core/security/UpdateSigningKey.h"
+#endif
 
 #ifdef _WIN32
 
 #include <Windows.h>
 #include <bcrypt.h>
-#include <urlmon.h>
 #include <wintrust.h>
 #include <Softpub.h>
 #include <wincrypt.h>
@@ -18,9 +19,12 @@
 #include <fstream>
 #include <sstream>
 #pragma comment(lib, "bcrypt.lib")
+#if !defined(VKEY_CLASSIC_OFFLINE)
+#include <urlmon.h>
 #pragma comment(lib, "urlmon.lib")
 #pragma comment(lib, "wintrust.lib")
 #pragma comment(lib, "crypt32.lib")
+#endif
 #endif
 
 namespace NextKey {
@@ -147,6 +151,7 @@ std::string ParseSha256File(const std::string& content) noexcept {
 
 #ifdef _WIN32
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
 bool VerifyUpdateSignature(const std::array<std::uint8_t, 32>& digest,
                            const UpdatePackageSignature::Parsed& signature,
                            std::string_view publicKeyHex) noexcept {
@@ -226,6 +231,7 @@ bool VerifySignedUpdateZip(const std::wstring& zipPath, std::uint32_t expectedVe
         return false;
     }
 }
+#endif  // !VKEY_CLASSIC_OFFLINE
 std::string ComputeFileSha256(const std::wstring& filePath) noexcept {
     try {
         struct AlgHandle {
@@ -300,6 +306,7 @@ std::string ComputeFileSha256(const std::wstring& filePath) noexcept {
 // CancelableBindStatusCallback lives in CancelableBindStatusCallback.h
 // (shared with UpdateChecker.cpp).
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
 bool VerifyDownloadedZip(
     const std::wstring& zipUrl,
     const std::wstring& localZipPath,
@@ -455,6 +462,7 @@ bool VerifyAuthenticodeSignature(const std::wstring& filePath,
         return false;
     }
 }
+#endif  // !VKEY_CLASSIC_OFFLINE
 
 #endif  // _WIN32
 

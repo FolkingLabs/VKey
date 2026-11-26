@@ -1,0 +1,26 @@
+# Template. CI renders this into a usable manifest; do not install from it directly.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: FolkingLabs.VKeyClassic
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: FolkingLabs
+PublisherUrl: https://github.com/FolkingLabs
+PackageName: VKey Classic
+PackageUrl: https://github.com/FolkingLabs/VKey
+License: GPL-3.0
+LicenseUrl: https://github.com/FolkingLabs/VKey/blob/@TAG@/LICENSE
+ShortDescription: Vietnamese input method (Classic edition), built from source. Unsigned portable build.
+Description: |-
+  VKey Classic is a Vietnamese input method for Windows. This package is an unsigned
+  portable build produced from source by the FolkingLabs/VKey fork CI. It only
+  extracts files; it does not register the TSF text service or add autostart.
+Tags:
+- ime
+- vietnamese
+- keyboard
+- telex
+- vni
+ReleaseNotesUrl: https://github.com/FolkingLabs/VKey/releases/tag/@TAG@
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

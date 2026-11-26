@@ -23,7 +23,9 @@
 #include "system/AdvancedEngineInstaller.h"
 #endif
 #include "system/StartupHelper.h"
+#if !defined(VKEY_CLASSIC_OFFLINE)
 #include "system/UpdateChecker.h"
+#endif
 #include "system/PendingDllApply.h"
 #include "system/DebugLogWarning.h"
 #include "core/Strings.h"
@@ -465,6 +467,11 @@ void ClassicSettingsDialog::CreateAdvancedControls() {
         const auto& meta = kSettings[i];
         if (meta.win32Id == 0 || meta.owner == SettingOwner::Hotkey || wcscmp(meta.id, L"beep-sound") == 0)
             continue;
+#if defined(VKEY_CLASSIC_OFFLINE)
+        // No updater in the offline build: drop both the toggle and its button.
+        if (meta.win32Id == IDC_CHECK_AUTO_UPDATE || meta.win32Id == IDC_BTN_CHECK_UPDATE)
+            continue;
+#endif
 
         int tab = meta.tab;
         int col = meta.column;
@@ -551,6 +558,7 @@ void ClassicSettingsDialog::CreateAdvancedControls() {
     }
 
     // "Báo cáo lỗi" link below tab control
+#if !defined(VKEY_CLASSIC_OFFLINE)
     {
         RECT tcRc;
         GetWindowRect(tabControl_, &tcRc);
@@ -562,6 +570,7 @@ void ClassicSettingsDialog::CreateAdvancedControls() {
             hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LINK_REPORT_BUG)),
             hInstance_, nullptr);
     }
+#endif
 
     // Apply font to newly created controls
     SetFontOnAllChildren();
@@ -1186,6 +1195,7 @@ void ClassicSettingsDialog::OnActionButton(uint16_t controlId) {
             break;
         }
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
         case IDC_BTN_CHECK_UPDATE: {
             HWND dlgHwnd = hwnd_;
 
@@ -1241,6 +1251,7 @@ void ClassicSettingsDialog::OnActionButton(uint16_t controlId) {
             }
             break;
         }
+#endif
     }
 }
 
@@ -1498,11 +1509,13 @@ void ClassicSettingsDialog::RefreshLabels() {
     }
 
     // Report bug link
+#if !defined(VKEY_CLASSIC_OFFLINE)
     if (linkReportBug_) {
         SetWindowTextW(linkReportBug_, en
             ? L"<a href=\"https://github.com/phatMT97/VKey/issues\">Report bug</a>"
             : L"<a href=\"https://github.com/phatMT97/VKey/issues\">Báo cáo lỗi</a>");
     }
+#endif
 
     // Tooltips
     if (tooltip_) {
@@ -1707,11 +1720,13 @@ LRESULT CALLBACK ClassicSettingsDialog::WndProc(HWND hwnd, UINT msg, WPARAM wPar
             if (hdr->idFrom == IDC_TAB_ADVANCED && hdr->code == TCN_SELCHANGE) {
                 self->OnTabChange();
             }
+#if !defined(VKEY_CLASSIC_OFFLINE)
             if (hdr->idFrom == IDC_LINK_REPORT_BUG && (hdr->code == NM_CLICK || hdr->code == NM_RETURN)) {
                 ShellExecuteW(nullptr, L"open",
                     L"https://github.com/phatMT97/VKey/issues",
                     nullptr, nullptr, SW_SHOW);
             }
+#endif
             return 0;
         }
 

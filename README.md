@@ -1,5 +1,7 @@
 # VKey - Bộ gõ tiếng Việt hiện đại cho Windows
 
+> **Bản fork FolkingLabs/VKey (Classic, offline).** Repo này là fork của [phatMT97/VKey](https://github.com/phatMT97/VKey). Bản phát hành của fork chỉ gồm edition **Classic**, build từ mã nguồn bằng GitHub Actions, dùng engine C++ (không Rust engine, Sciter, watchdog hay browser host), **chưa ký số**. Mô tả tính năng, ảnh và liên kết bên dưới là của upstream và có thể không áp dụng cho bản fork. Hướng dẫn build, cài bằng winget và kiểm chứng: [docs/CLASSIC_FORK_BUILD.md](docs/CLASSIC_FORK_BUILD.md). Giấy phép GPL-3.0 và ghi công (NextKey, OpenKey, upstream VKey) giữ nguyên trong [LICENSE](LICENSE) và [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
 [![Website](https://img.shields.io/badge/Website-www.vkey.qd.je-orange?style=flat&logo=cloudflare&logoColor=white)](https://www.vkey.qd.je)
 [![Build](https://github.com/phatMT97/VKey/actions/workflows/build.yml/badge.svg)](https://github.com/phatMT97/VKey/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)

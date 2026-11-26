@@ -18,6 +18,13 @@
 
 namespace NextKey {
 
+#if defined(VKEY_CLASSIC_OFFLINE)
+// Only the self-updater stages VKeyTSF.dll.pending, and the offline build has
+// no updater. Never adopt a staged DLL left behind by another edition.
+PendingDllState ApplyPendingDllUpdate() noexcept {
+    return PendingDllState::None;
+}
+#else
 namespace {
 
 /// Read a marker file produced by HandleTsfDllReplace. Content is a hex
@@ -105,6 +112,7 @@ PendingDllState ApplyPendingDllUpdate() noexcept {
     fs::remove(marker, ec);
     return PendingDllState::SwapDoneNeedsReboot;
 }
+#endif  // VKEY_CLASSIC_OFFLINE
 
 void RestartWindowsNow() noexcept {
     HANDLE hToken = nullptr;

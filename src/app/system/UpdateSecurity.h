@@ -46,6 +46,7 @@ namespace NextKey {
 
 #ifdef _WIN32
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
 /// Verify the package protocol with Windows CNG. Public key input is explicit
 /// for protocol tests; application entry points always use the compiled-in key.
 [[nodiscard]] bool VerifyUpdateSignature(
@@ -56,12 +57,14 @@ namespace NextKey {
 /// version floor. expectedVersion=0 is used only by the installer recheck.
 [[nodiscard]] bool VerifySignedUpdateZip(const std::wstring& zipPath,
                                        std::uint32_t expectedVersion = 0) noexcept;
+#endif  // !VKEY_CLASSIC_OFFLINE
 
 /// Compute SHA-256 hash of a file using Windows CNG (bcrypt.h).
 /// Returns lowercase hex string (64 chars), or empty string on failure.
 /// Thread-safe — creates/destroys its own CNG handles.
 [[nodiscard]] std::string ComputeFileSha256(const std::wstring& filePath) noexcept;
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
 /// Download the .sha256 sidecar for a ZIP URL and verify the ZIP's integrity.
 /// Precondition: zipUrl must have already been validated by IsAllowedDownloadUrl.
 /// 1. Appends ".sha256" to zipUrl → downloads checksum file
@@ -96,6 +99,7 @@ namespace NextKey {
 [[nodiscard]] bool VerifyAuthenticodeSignature(
     const std::wstring& filePath,
     const std::wstring& expectedSubjectSubstring = L"") noexcept;
+#endif  // !VKEY_CLASSIC_OFFLINE
 
 #endif  // _WIN32
 

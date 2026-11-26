@@ -25,7 +25,7 @@ namespace {
 
 constexpr DWORD kMaxExtensionBytes = 32 * 1024 * 1024; // 32 MiB ceiling
 
-#ifdef VKEY_LITE_MODE
+#if defined(VKEY_LITE_MODE) && !defined(VKEY_CLASSIC_OFFLINE)
 bool HasCurrentVersion(const std::wstring& filePath) {
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(filePath.c_str(), &ignored);
@@ -134,9 +134,10 @@ ExtensionTrustResult VerifyExtensionBinary(
 
         // 4. Foundation signs Classic's watchdog and TSF DLL after the app
         // build, changing their hashes. Their signed version resources must
-        // match the running Classic version.
+        // match the running Classic version. An offline Classic build trusts
+        // no upstream signer: only the exact hashes of its own build count.
         [[maybe_unused]] LONG status = TRUST_E_NOSIGNATURE;
-#ifdef VKEY_LITE_MODE
+#if defined(VKEY_LITE_MODE) && !defined(VKEY_CLASSIC_OFFLINE)
         if ((binary == ExtensionBinary::Watchdog || binary == ExtensionBinary::TsfDll)
             && HasCurrentVersion(filePath)) {
             WINTRUST_FILE_INFO fileInfo{};
@@ -164,8 +165,8 @@ ExtensionTrustResult VerifyExtensionBinary(
         }
 #endif
 
-        // Development bypass escape hatch
-#if !defined(NDEBUG) || defined(VKEY_ALLOW_UNSIGNED_EXTENSIONS)
+        // Development bypass escape hatch (never in an offline Classic build)
+#if (!defined(NDEBUG) || defined(VKEY_ALLOW_UNSIGNED_EXTENSIONS)) && !defined(VKEY_CLASSIC_OFFLINE)
         NEXTKEY_LOG(L"[DEV] Extension %ls bypasses trust check (allowed in dev/debug build)",
                     filePath.c_str());
         if (reasonOut) *reasonOut = L"Chế độ phát triển (Development): Bỏ qua kiểm tra tiện ích.";

@@ -58,6 +58,14 @@ configure_file(
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Offline Classic ships as bare binaries without the VC++ redistributable, so
+# every target (engine, core, TSF, app, gtest/tests) links the CRT statically.
+# Must precede the first add_library/add_subdirectory; the option itself is
+# declared with the other Classic options below.
+if(MSVC AND VKEY_OFFLINE_CLASSIC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # Windows specific configurations
 if(MSVC)
     add_compile_options(/MP /W4 /WX /permissive- /utf-8)
@@ -203,6 +211,41 @@ if(VKEY_FOUNDATION_BUILD)
     endif()
     message(STATUS
         "Foundation build: Rust engine, Sciter app, and browser host are excluded")
+endif()
+# Offline Classic: a self-built, network-free VKeyClassic. The updater, the
+# companion downloader, the watchdog/browser-host companions and every browser
+# URL are left out of the build graph (not just hidden), and the binary trusts
+# only the VKeyTSF.dll produced by this same build, never an upstream signer.
+option(VKEY_OFFLINE_CLASSIC
+    "Build an offline VKey Classic: no network, updater, companions or upstream trust" OFF)
+if(VKEY_OFFLINE_CLASSIC)
+    if(NOT VKEY_LITE_MODE)
+        message(FATAL_ERROR "VKEY_OFFLINE_CLASSIC=ON requires VKEY_LITE_MODE=ON")
+    endif()
+    if(VKEY_USE_RUST_ENGINE OR VKEY_CLASSIC_ALLOW_RUST_ENGINE_FOR_DEV OR
+       VKEY_ALLOW_UNSIGNED_LOCAL_ENGINE)
+        message(FATAL_ERROR "VKEY_OFFLINE_CLASSIC=ON forbids every Rust engine option")
+    endif()
+    if(VKEY_FOUNDATION_BUILD OR VKEY_ALLOW_UNSIGNED_EXTENSIONS)
+        message(FATAL_ERROR
+            "VKEY_OFFLINE_CLASSIC=ON excludes VKEY_FOUNDATION_BUILD and "
+            "VKEY_ALLOW_UNSIGNED_EXTENSIONS: the offline binary trusts only the "
+            "exact hash of its own VKeyTSF.dll")
+    endif()
+    if(NOT VKEY_BROWSER_HOST_SHA256 STREQUAL "" OR
+       NOT VKEY_RELEASE_WATCHDOG_SHA256 STREQUAL "" OR
+       NOT VKEY_RELEASE_BROWSER_HOST_SHA256 STREQUAL "")
+        message(FATAL_ERROR
+            "VKEY_OFFLINE_CLASSIC=ON pins no external companion; clear "
+            "VKEY_BROWSER_HOST_SHA256, VKEY_RELEASE_WATCHDOG_SHA256 and "
+            "VKEY_RELEASE_BROWSER_HOST_SHA256")
+    endif()
+    # Shadow the cache options so a plain -DVKEY_OFFLINE_CLASSIC=ON is enough.
+    set(VKEY_BUILD_WATCHDOG OFF)
+    set(VKEY_BUILD_BROWSER_HOST OFF)
+    message(STATUS
+        "VKey Classic offline: updater, companion downloader, watchdog, browser "
+        "host and browser URLs are excluded; only this build's VKeyTSF.dll is trusted")
 endif()
 if(VKEY_CLASSIC_ALLOW_RUST_ENGINE_FOR_DEV AND
    (NOT VKEY_LITE_MODE OR NOT VKEY_USE_RUST_ENGINE))
@@ -706,8 +749,6 @@ endif()
 if(VKEY_LITE_MODE AND WIN32)
     add_executable(VKeyLite WIN32
         src/app/main_lite.cpp
-        src/browser_host/Registration.cpp
-        src/browser_host/Registration.h
         src/core/security/ExtensionTrust.cpp
         src/core/security/ExtensionTrust.h
         src/app/classic/resource.h
@@ -730,12 +771,6 @@ if(VKEY_LITE_MODE AND WIN32)
         src/app/system/OutputDispatcher.h
         src/app/system/OutputDispatcher.cpp
         src/app/system/CommitState.h
-        src/app/system/HeartbeatPublisher.h
-        src/app/system/HeartbeatPublisher.cpp
-        src/app/system/WatchdogController.h
-        src/app/system/WatchdogController.cpp
-        src/app/system/BrowserExtensionController.h
-        src/app/system/BrowserExtensionController.cpp
         src/app/system/MainThreadWorker.h
         src/app/system/MainThreadWorker.cpp
         src/app/system/HotkeyManager.h
@@ -746,12 +781,6 @@ if(VKEY_LITE_MODE AND WIN32)
         src/app/system/QuickConvert.cpp
         src/app/system/ToastPopup.h
         src/app/system/ToastPopup.cpp
-        src/app/system/UpdateChecker.h
-        src/app/system/UpdateChecker.cpp
-        src/app/system/UpdateInstaller.h
-        src/app/system/UpdateInstaller.cpp
-        src/app/system/ExtensionInstaller.h
-        src/app/system/ExtensionInstaller.cpp
         src/app/system/UpdateSecurity.h
         src/app/system/UpdateSecurity.cpp
         src/app/system/PendingDllApply.h
@@ -821,6 +850,28 @@ if(VKEY_LITE_MODE AND WIN32)
         VKEY_PERF_HIST
         $<$<CONFIG:Debug>:NEXTKEY_DEBUG>
     )
+    if(VKEY_OFFLINE_CLASSIC)
+        target_compile_definitions(VKeyLite PRIVATE VKEY_CLASSIC_OFFLINE)
+    else()
+        # Network-capable flows: self-update, companion downloads, watchdog and
+        # browser native-messaging. Absent from the offline build graph.
+        target_sources(VKeyLite PRIVATE
+            src/browser_host/Registration.cpp
+            src/browser_host/Registration.h
+            src/app/system/HeartbeatPublisher.h
+            src/app/system/HeartbeatPublisher.cpp
+            src/app/system/WatchdogController.h
+            src/app/system/WatchdogController.cpp
+            src/app/system/BrowserExtensionController.h
+            src/app/system/BrowserExtensionController.cpp
+            src/app/system/UpdateChecker.h
+            src/app/system/UpdateChecker.cpp
+            src/app/system/UpdateInstaller.h
+            src/app/system/UpdateInstaller.cpp
+            src/app/system/ExtensionInstaller.h
+            src/app/system/ExtensionInstaller.cpp
+        )
+    endif()
     if(VKEY_USE_RUST_ENGINE)
         # Reachable only through VKEY_CLASSIC_ALLOW_RUST_ENGINE_FOR_DEV. Official
         # Classic CI configures Rust OFF and therefore omits these sources.
@@ -836,8 +887,11 @@ if(VKEY_LITE_MODE AND WIN32)
     endif()
     target_link_libraries(VKeyLite PRIVATE
         VKeyCore
-        advapi32 user32 ole32 shell32 dwmapi uuid urlmon version comctl32 winmm bcrypt gdiplus winhttp
+        advapi32 user32 ole32 shell32 dwmapi uuid version comctl32 winmm bcrypt gdiplus
     )
+    if(NOT VKEY_OFFLINE_CLASSIC)
+        target_link_libraries(VKeyLite PRIVATE urlmon winhttp)
+    endif()
     add_dependencies(VKeyLite VKeyExtensionHashes)
     target_include_directories(VKeyLite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
     set_target_properties(VKeyLite PROPERTIES OUTPUT_NAME "VKeyClassic")
@@ -979,6 +1033,19 @@ if(VKEY_NODE_EXECUTABLE)
         NAME MacroSelectionJsTest
         COMMAND "${VKEY_NODE_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/ui/MacroSelectionTest.js"
+    )
+endif()
+
+# Offline Classic: audit the built artifacts (build VKeyLite before ctest).
+if(VKEY_OFFLINE_CLASSIC AND TARGET VKeyLite)
+    add_test(
+        NAME ClassicOfflineBinaryAudit
+        COMMAND ${CMAKE_COMMAND}
+            "-DEXE=$<TARGET_FILE:VKeyLite>"
+            "-DTSF=$<TARGET_FILE:VKeyTSF>"
+            "-DHASH_HEADER=${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/ExtensionHashes.generated.h"
+            "-DSIGNING_KEY_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/src/core/security/UpdateSigningKey.h"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/classic/OfflineBinaryAudit.cmake"
     )
 endif()
 

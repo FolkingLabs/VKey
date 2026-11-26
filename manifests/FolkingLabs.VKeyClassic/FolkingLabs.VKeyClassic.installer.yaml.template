@@ -1,0 +1,19 @@
+# Template. CI renders this into a usable manifest; do not install from it directly.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: FolkingLabs.VKeyClassic
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: VKeyClassic.exe
+  PortableCommandAlias: vkeyclassic
+Platform:
+- Windows.Desktop
+ReleaseDate: @RELEASE_DATE@
+Installers:
+- Architecture: x64
+  InstallerUrl: @INSTALLER_URL@
+  InstallerSha256: @INSTALLER_SHA256@
+ManifestType: installer
+ManifestVersion: 1.6.0

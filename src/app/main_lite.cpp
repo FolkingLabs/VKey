@@ -16,7 +16,9 @@
 #include "core/Debug.h"
 #include "core/CrashLog.h"
 #include "core/Logger.h"
+#if !defined(VKEY_CLASSIC_OFFLINE)
 #include "browser_host/Registration.h"
+#endif
 
 #include "system/HookEngine.h"
 #include "system/MainThreadWorker.h"
@@ -30,12 +32,16 @@
 #if defined(VKEY_USE_RUST_ENGINE)
 #include "system/AdvancedEngineInstaller.h"
 #endif
+#if !defined(VKEY_CLASSIC_OFFLINE)
 #include "system/UpdateChecker.h"
 #include "system/UpdateInstaller.h"
+#endif
 #include "system/PendingDllApply.h"
 #include "system/ToastPopup.h"
+#if !defined(VKEY_CLASSIC_OFFLINE)
 #include "system/WatchdogController.h"
 #include "system/BrowserExtensionController.h"
+#endif
 #include "helpers/AppHelpers.h"
 
 #include "classic/ClassicSettingsDialog.h"
@@ -159,8 +165,10 @@ static void ShutdownLexiconWireMapping() noexcept {
 }
 static HotkeyManager::SlotId g_toggleHotkeySlot = 0;
 static HotkeyManager::SlotId g_convertHotkeySlot = 0;
+#if !defined(VKEY_CLASSIC_OFFLINE)
 static WatchdogController g_watchdog;  // Owns heartbeat + Task Scheduler entry + VKeyWatchdog.exe lifecycle
 static BrowserExtensionController g_browserExtension;  // Owns browser native-messaging registration
+#endif
 static HINSTANCE g_hInstance = nullptr;
 
 // Forward declarations
@@ -387,6 +395,8 @@ static void OnMenuCommand(TrayMenuId id) {
                                      L"https://github.com/phatMT97/VKey\n\n";
 #if defined(VKEY_USE_RUST_ENGINE)
             aboutText += L"Bản Classic + Rust dành riêng cho kiểm thử; không phải artifact phát hành và không được SignPath ký.";
+#elif defined(VKEY_CLASSIC_OFFLINE)
+            aboutText += L"Bản Classic offline tự build: không kết nối mạng, không tự cập nhật, không tải tiện ích.";
 #else
             aboutText += L"VKey Classic v4.3 được ký số miễn phí bởi SignPath.io, chứng chỉ bởi SignPath Foundation.";
 #endif
@@ -455,7 +465,9 @@ static void OnMenuCommand(TrayMenuId id) {
         case TrayMenuId::Restart:
             if (RestartApp()) {
                 ShutdownLexiconWireMapping();
+#if !defined(VKEY_CLASSIC_OFFLINE)
                 g_watchdog.SignalGracefulShutdown();
+#endif
                 g_running.store(false, std::memory_order_relaxed);
                 PostQuitMessage(0);
             }
@@ -463,8 +475,10 @@ static void OnMenuCommand(TrayMenuId id) {
 
         case TrayMenuId::Exit:
             ShutdownLexiconWireMapping();
+#if !defined(VKEY_CLASSIC_OFFLINE)
             // Tell watchdog this is a user-initiated quit — skip respawn.
             g_watchdog.SignalGracefulShutdown();
+#endif
             g_running.store(false, std::memory_order_relaxed);
             PostQuitMessage(0);
             break;
@@ -473,6 +487,7 @@ static void OnMenuCommand(TrayMenuId id) {
             RestartWindowsWithPrompt(g_trayIcon.GetMessageWindow());
             break;
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
         case TrayMenuId::ExtensionWatchdog:
         case TrayMenuId::ToggleWatchdog:
             g_watchdog.Toggle(g_trayIcon.GetMessageWindow());
@@ -481,6 +496,7 @@ static void OnMenuCommand(TrayMenuId id) {
         case TrayMenuId::ExtensionBrowser:
             g_browserExtension.Toggle(g_trayIcon.GetMessageWindow());
             break;
+#endif
 
         default: {
             // Code table menu items (1010-1014)
@@ -525,6 +541,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     // ── Command-line routes (shared with main build) ──
 
+#if defined(VKEY_CLASSIC_OFFLINE)
+    // A logon task left by another edition may still pass the watchdog flag.
+    // The offline build has no watchdog, so treat it as a no-op launch.
+    if (HasCmdlineFlag(lpCmdLine, WATCHDOG_TASK_FLAG)) {
+        return 0;
+    }
+#else
     if (BrowserHost::IsNativeMessagingInvocation()) {
         return BrowserHost::RunTrustedNativeMessagingHost();
     }
@@ -532,6 +555,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
     if (HasCmdlineFlag(lpCmdLine, WATCHDOG_TASK_FLAG)) {
         return WatchdogController::RunScheduledTask();
     }
+#endif
 
     if (lpCmdLine && wcsstr(lpCmdLine, L"--unregister-tsf") != nullptr) {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -551,6 +575,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
     }
 
     // Self-update installer mode
+#if !defined(VKEY_CLASSIC_OFFLINE)
     if (lpCmdLine && wcsstr(lpCmdLine, L"--install-update") != nullptr) {
         const wchar_t* arg = wcsstr(lpCmdLine, L"--install-update");
         arg += wcslen(L"--install-update");
@@ -576,6 +601,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
         }
         return 1;
     }
+#endif
 
     const bool isAdminRestart = HasCmdlineFlag(lpCmdLine, ADMIN_RESTART_FLAG);
 
@@ -675,12 +701,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
     // _old_version/ (the parking dir used by ApplyPendingDllUpdate).
     PendingDllState pendingDllState = ApplyPendingDllUpdate();
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
     // A rollback receipt overrides success. Backup cleanup is housekeeping and
     // must never be used as evidence that installation succeeded.
     const auto updateOutcome = ConsumeInstalledUpdateOutcome();
     const bool updateJustFailed = updateOutcome == UpdateOutcome::Failed;
     const bool updateJustCompleted = updateOutcome == UpdateOutcome::Succeeded;
     (void)CleanupOldUpdateFiles();
+#endif
 
     // Ensure startup registration is intact (never prompts UAC, same logic as main.cpp)
     if (EnsureStartupRegistration(systemConfig.runAtStartup, systemConfig.runAsAdmin)) {
@@ -688,12 +716,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
         NEXTKEY_LOG(L"Startup task missing — fell back to registry, disabled admin mode in config");
     }
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
     // Watchdog is opt-in (default OFF). Init mirrors the config flag, and —
     // if previously enabled — launches VKeyWatchdog.exe and starts the
     // heartbeat thread (single-instance mutex inside watchdog dedups against
     // the logon-trigger task, so re-launch is safe).
     g_watchdog.Init(systemConfig);
     g_browserExtension.Init(systemConfig);
+#endif
 
     // ── SharedState ──
 
@@ -814,8 +844,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
             (ff & FeatureFlags::MACRO_ENABLED) != 0,
             state.inputMethod,
             static_cast<CodeTable>(state.codeTable),
+#if defined(VKEY_CLASSIC_OFFLINE)
+            false,
+            false
+#else
             g_watchdog.IsEnabled(),
             g_browserExtension.IsEnabled()
+#endif
         };
     });
 
@@ -906,6 +941,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     // ── Post-update notifications ──
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
     if (updateJustCompleted) {
         std::thread([]() {
             try {
@@ -962,6 +998,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
             CoUninitialize();
         }).detach();
     }
+#endif  // !VKEY_CLASSIC_OFFLINE
 
     // ── Message Loop ──
 
@@ -973,10 +1010,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     // ── Cleanup ──
 
+#if !defined(VKEY_CLASSIC_OFFLINE)
     // Catch graceful exits that didn't go through the tray-Exit branch (e.g.
     // WM_CLOSE from the updater handover) so the watchdog skips respawn.
     // Idempotent — safe even if SignalGracefulShutdown was already called.
     g_watchdog.SignalGracefulShutdown();
+#endif
     // Sprint 1 D9: stop the worker before HookEngine — handler captures
     // g_hookEngine, so any in-flight SyncConfigFromSharedState must finish
     // before HookEngine teardown.
