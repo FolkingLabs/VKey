@@ -4,13 +4,17 @@ name: Build Classic
 # no Sciter, no watchdog, no browser host. Runs the CTest suite, then packs a
 # ZIP with the GPL licence and third-party notices.
 #
-# Pushing a tag vX.Y.Z publishes a release; vX.Y.Z-<suffix> (for example
-# v4.4.0-rc.1) publishes a pre-release. The tag must match the version in
+# Pushing a tag vX.Y.Z creates a draft release after build and tests pass; it
+# becomes public only after the assets have been reviewed and the draft is
+# published by hand. vX.Y.Z-<suffix> (for example v4.4.0-rc.1) publishes a
+# pre-release immediately. The tag must match the version in
 # CMakeLists.txt. The release carries the ZIP, its SHA-256 and a winget local
 # manifest whose InstallerSha256 is computed from that exact ZIP.
 #
-# Binaries are unsigned. No signing service, VirusTotal upload or winget-pkgs
-# submission is configured here.
+# Binaries are unsigned. No signing service or VirusTotal upload is configured
+# here. Submission of the winget manifest to microsoft/winget-pkgs is done by
+# hand from the manifest files attached to the release; this workflow never
+# opens a pull request.
 
 on:
   push:
@@ -269,7 +273,11 @@ jobs:
           - Install with winget from a local manifest: download the three \`FolkingLabs.VKeyClassic*.yaml\` files into one folder, then run \`winget install --manifest <folder>\`. See docs/CLASSIC_FORK_BUILD.md.
           EOF
           flags=()
-          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); else flags+=(--latest); fi
+          # Stable tags are created as drafts so the assets can be reviewed before
+          # anything is public. Publish afterwards with:
+          #   gh release edit <tag> --draft=false --prerelease=false --latest
+          # Pre-releases (tag with a suffix) are published immediately.
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); else flags+=(--draft); fi
           gh release create "$TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

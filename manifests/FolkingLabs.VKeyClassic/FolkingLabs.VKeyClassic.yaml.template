@@ -1,8 +1,7 @@
-# Template. CI renders this into a usable manifest; do not install from it directly.
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 
 PackageIdentifier: FolkingLabs.VKeyClassic
 PackageVersion: @VERSION@
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
