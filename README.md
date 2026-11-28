@@ -4,6 +4,14 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/FolkingLabs/VKey)](https://github.com/FolkingLabs/VKey/releases)
 
+## Cài nhanh
+
+```powershell
+winget install FolkingLabs.VKeyClassic
+```
+
+> Lệnh này chỉ chạy được sau khi yêu cầu nộp gói [microsoft/winget-pkgs#491716](https://github.com/microsoft/winget-pkgs/pull/491716) được merge và danh mục winget cập nhật. Hiện yêu cầu đó đã qua bước CLA, vẫn đang mở và chờ kiểm tra, duyệt merge, nên gói chưa có trong danh mục. Cho tới lúc đó, cài từ manifest cục bộ đính kèm mỗi bản phát hành: xem [docs/CLASSIC_FORK_BUILD.md](docs/CLASSIC_FORK_BUILD.md#cài-bằng-winget). Bản này chưa ký số.
+
 Đây là fork [FolkingLabs/VKey](https://github.com/FolkingLabs/VKey) của [phatMT97/VKey](https://github.com/phatMT97/VKey), chỉ phát hành edition **VKey Classic** (giao diện Win32 native) dưới dạng bản build offline từ mã nguồn.
 
 ## Bản fork này có gì
@@ -23,7 +31,7 @@ Các tính năng của edition khác ở upstream (VKey giao diện Sciter, VKey
 Bản phát hành: [FolkingLabs/VKey Releases](https://github.com/FolkingLabs/VKey/releases). Mỗi bản có ZIP, file SHA-256 và các file manifest winget.
 
 - Cách cài bằng winget từ manifest cục bộ, cách kiểm tra hash và hạn chế của bản chưa ký: [docs/CLASSIC_FORK_BUILD.md](docs/CLASSIC_FORK_BUILD.md).
-- Lệnh `winget install --id FolkingLabs.VKeyClassic -e --source winget` chỉ dùng được sau khi gói được duyệt vào kho `microsoft/winget-pkgs` và danh mục winget cập nhật. Trước đó hãy dùng manifest cục bộ.
+- Lệnh `winget install FolkingLabs.VKeyClassic` chỉ dùng được sau khi yêu cầu nộp gói được merge vào `microsoft/winget-pkgs` và danh mục winget cập nhật. Trước đó hãy dùng manifest cục bộ.
 - Hãy tự thoát bản VKey khác đang chạy (kể cả upstream) trước khi mở bản này, vì chúng dùng chung mutex single-instance và định danh TSF.
 - Cài đặt không tự đăng ký TSF, không bật khởi động cùng Windows và không tự chạy VKey. Bạn tự bật các tuỳ chọn đó trong VKey khi cần.
 
@@ -72,7 +80,7 @@ This repository is the FolkingLabs fork of [phatMT97/VKey](https://github.com/ph
 
 - Releases: [FolkingLabs/VKey Releases](https://github.com/FolkingLabs/VKey/releases)
 - Install, verify the SHA-256 and winget local manifest: [docs/CLASSIC_FORK_BUILD.md](docs/CLASSIC_FORK_BUILD.md)
-- `winget install --id FolkingLabs.VKeyClassic -e --source winget` works only after the package is accepted into `microsoft/winget-pkgs` and the catalog updates. Until then use the local manifest.
+- `winget install FolkingLabs.VKeyClassic` works only after the submission [microsoft/winget-pkgs#491716](https://github.com/microsoft/winget-pkgs/pull/491716) is merged and the catalog updates. It has passed the CLA check and is still open, awaiting review and merge, so the package is not in the catalog yet. Until then use the local manifest.
 - Network-code audit and its limits: [docs/CLASSIC_NETWORK_AUDIT.md](docs/CLASSIC_NETWORK_AUDIT.md)
 - Quit any other running VKey first (they share the single-instance mutex and TSF identity). Installing does not register TSF or autostart; enable them yourself in VKey.
 - License: [GPL-3.0](LICENSE). Third-party notices: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). Credits to upstream VKey, NextKey, OpenKey and the other projects are listed above.

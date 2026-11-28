@@ -32,15 +32,13 @@ Hai giá trị hash phải trùng nhau (khác nhau chữ hoa/thường là bình
 
 ## Cài bằng winget
 
-### Từ kho winget công khai (sau khi được duyệt)
-
-Gói `FolkingLabs.VKeyClassic` đang được chuẩn bị nộp lên [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs). Chỉ sau khi yêu cầu nộp được duyệt và danh mục winget cập nhật thì lệnh sau mới dùng được:
+### Từ kho winget công khai (sau khi được merge)
 
 ```powershell
-winget install --id FolkingLabs.VKeyClassic -e --source winget
+winget install FolkingLabs.VKeyClassic
 ```
 
-Cho tới lúc đó lệnh này sẽ báo không tìm thấy gói. Hãy dùng manifest cục bộ bên dưới. Bản trong kho công khai vẫn là bản chưa ký, portable, offline như mô tả ở đầu tài liệu; việc kho winget nhận gói không thay cho chữ ký số.
+Lệnh này chỉ dùng được sau khi yêu cầu nộp gói [microsoft/winget-pkgs#491716](https://github.com/microsoft/winget-pkgs/pull/491716) được merge và danh mục winget cập nhật. Hiện yêu cầu đó đã qua bước CLA, vẫn đang mở và chờ kiểm tra, duyệt merge, nên gói chưa có trong danh mục và lệnh trên sẽ báo không tìm thấy gói. Hãy dùng manifest cục bộ bên dưới. Bản trong kho công khai vẫn là bản chưa ký, portable, offline như mô tả ở đầu tài liệu; việc kho winget nhận gói không thay cho chữ ký số.
 
 ### Từ manifest cục bộ (luôn dùng được)
 
